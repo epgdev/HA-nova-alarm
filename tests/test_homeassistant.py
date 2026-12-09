@@ -306,16 +306,18 @@ async def test_real_entry_setup_states_options_and_unload(hass):
         result = await hass.config_entries.options.async_configure(options["flow_id"], duplicate)
         assert result["type"] is FlowResultType.FORM
         assert result["errors"] == {"base": "duplicate_modes"}
-        with patch.object(hass.config_entries, "async_reload", new=AsyncMock()):
-            result = await hass.config_entries.options.async_configure(
-                options["flow_id"],
-                {**duplicate, "enabled_modes": ["ON"], "require_command_pin": False},
-            )
-            assert result["type"] is FlowResultType.CREATE_ENTRY
-            assert entry.options["enabled_modes"] == ["ON"]
-            assert entry.options["require_command_pin"] is False
-            await hass.async_block_till_done()
-        coordinator.async_set_updated_data(snapshot(0))
+        result = await hass.config_entries.options.async_configure(
+            options["flow_id"],
+            {**duplicate, "enabled_modes": ["ON"], "require_command_pin": False},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options["enabled_modes"] == ["ON"]
+        assert entry.options["require_command_pin"] is False
+        await hass.async_block_till_done()
+        assert entry.runtime_data is not coordinator
+        client.async_close.assert_awaited_once()
+        client.async_close.reset_mock()
+        entry.runtime_data.async_set_updated_data(snapshot(0))
         await hass.async_block_till_done()
         # The actual registered services accept no code when the option is disabled.
         client.async_set_sector_mode.reset_mock()
@@ -424,3 +426,41 @@ def test_login_and_cleanup_errors_have_specific_setup_messages(reason):
     from custom_components.nova_alarm.config_flow import error_key
 
     assert error_key(CannotConnect("unavailable", reason=reason)) == reason
+
+
+@pytest.mark.parametrize("password", ["secret", "updated"])
+async def test_reauth_reloads_once_with_or_without_changed_credentials(hass, password):
+    client = AsyncMock()
+    client.async_list_plants.return_value = [Plant("test-plant", "Casa")]
+    client.async_snapshot.return_value = snapshot()
+
+    with (
+        patch("custom_components.nova_alarm.AvsClient", return_value=client) as runtime_client,
+        patch("custom_components.nova_alarm.config_flow.AvsClient", return_value=client),
+        patch("custom_components.nova_alarm.async_get_clientsession", return_value=MagicMock()),
+        patch(
+            "custom_components.nova_alarm.config_flow.async_get_clientsession",
+            return_value=MagicMock(),
+        ),
+    ):
+        entry = make_entry()
+        await hass.config_entries.async_add(entry)
+        await hass.async_block_till_done()
+        initial_coordinator = entry.runtime_data
+        assert runtime_client.call_args.kwargs["recover_pin_login"]
+        assert not entry.update_listeners
+
+        flow = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": "reauth", "entry_id": entry.entry_id},
+            data=entry.data,
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {CONF_USERNAME: "user", CONF_PASSWORD: password, "pin": "01234"}
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reauth_successful"
+        await hass.async_block_till_done()
+        assert entry.data[CONF_PASSWORD] == password
+        assert entry.runtime_data is not initial_coordinator
+        assert runtime_client.call_count == 2

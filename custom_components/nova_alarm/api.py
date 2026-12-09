@@ -19,6 +19,7 @@ import aiohttp
 
 MAX_RESPONSE = 2 * 1024 * 1024
 DISCOVERY_RETRY_SECONDS = 60
+PIN_RECOVERY_DELAY = 5
 LOGGER = logging.getLogger(__name__)
 ALLOWED_ENDPOINTS = frozenset(
     {
@@ -228,6 +229,7 @@ class AvsClient:
         pin: str = "",
         plant: Plant | None = None,
         keep_session: bool = False,
+        recover_pin_login: bool = False,
     ) -> None:
         self._session = session
         self._username = username
@@ -236,6 +238,9 @@ class AvsClient:
         self._device_id = device_id
         self.plant = plant
         self._keep_session = keep_session
+        self._recover_pin_login = recover_pin_login
+        self._pin_recheck_at: float | None = None
+        self._pin_rejected = False
         self._server = "https://fe1.myavsalarm.com:443"
         self._discovered = False
         self._next_discovery_at = 0.0
@@ -409,7 +414,7 @@ class AvsClient:
         # A rejected LOGIN can still include auth/session fields. Do not adopt or
         # close those tokens: they are not evidence of a session owned by us.
         if status == "2":
-            raise InvalidAuth("Panel PIN refused", reason="invalid_pin", operation="/avs/auth_ex")
+            raise self._invalid_pin()
         rejected = {
             "4": "user_already_connected",
             "5": "TOO-MANY-USERS",
@@ -436,6 +441,36 @@ class AvsClient:
                 operation="/avs/auth_ex",
             )
         self._auth, self._token = auth, token
+
+    @staticmethod
+    def _invalid_pin() -> InvalidAuth:
+        return InvalidAuth("Panel PIN refused", reason="invalid_pin", operation="/avs/auth_ex")
+
+    async def _login_with_pin_recovery(self) -> None:
+        """Confirm an ambiguous saved PIN rejection under the operation lock."""
+        if self._pin_rejected:
+            raise self._invalid_pin()
+        if self._pin_recheck_at is None:
+            try:
+                await self._login()
+                return
+            except InvalidAuth as error:
+                if not self._recover_pin_login or error.reason != "invalid_pin":
+                    raise
+            self._pin_recheck_at = monotonic() + PIN_RECOVERY_DELAY
+            self._discovered = False
+
+        delay = self._pin_recheck_at - monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            await self._login()
+        except InvalidAuth as error:
+            if error.reason == "invalid_pin":
+                self._pin_rejected = True
+            raise
+        # A transport failure leaves the rejection pending for the next poll.
+        self._pin_recheck_at = None
 
     async def _read(self, endpoint: str, extra: dict[str, str] | None = None) -> ET.Element:
         return await self._post(
@@ -501,12 +536,12 @@ class AvsClient:
     async def _snapshot_with_renewal(self) -> Snapshot:
         """Read under the caller's lock; only reads may be retried automatically."""
         if not self._token:
-            await self._login()
+            await self._login_with_pin_recovery()
         try:
             return await self._snapshot()
         except SessionExpired:
             self._auth = self._token = ""
-            await self._login()
+            await self._login_with_pin_recovery()
             try:
                 return await self._snapshot()
             except SessionExpired:

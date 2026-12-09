@@ -241,7 +241,7 @@ class AvsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return AvsOptionsFlow()
 
 
-class AvsOptionsFlow(config_entries.OptionsFlow):
+class AvsOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict | None = None):
         errors = {}
         if user_input is not None:

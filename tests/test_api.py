@@ -26,7 +26,7 @@ def xml(text):
     return ET.fromstring(text)
 
 
-def make_client():
+def make_client(*, recover_pin_login=False):
     return AvsClient(
         MagicMock(),
         "user",
@@ -35,6 +35,7 @@ def make_client():
         pin="01234",
         plant=Plant("plant", "Casa"),
         keep_session=True,
+        recover_pin_login=recover_pin_login,
     )
 
 

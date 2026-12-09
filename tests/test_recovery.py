@@ -202,3 +202,58 @@ async def test_pending_logout_blocks_portal_discovery_too():
     assert caught.value.reason == "logout_pending"
     client._discover.assert_not_awaited()
     client._post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("confirmation", ["0", "2", "timeout"])
+async def test_saved_pin_gets_one_delayed_confirmation(monkeypatch, confirmation):
+    client = make_client(recover_pin_login=True)
+    client._discover = AsyncMock()
+    rejected = xml('<AVS><AUTH_EX auth="not-owned"/><LOGIN status="2" session="not-owned"/></AVS>')
+    accepted = xml('<AVS><AUTH_EX auth="a"/><LOGIN status="0" session="s"/></AVS>')
+    responses = {
+        "0": accepted,
+        "2": rejected,
+        "timeout": CannotConnect("offline", reason="timeout"),
+    }
+    client._post = AsyncMock(side_effect=[rejected, responses[confirmation], rejected])
+    client._snapshot = AsyncMock()
+    clock = [100.0]
+
+    async def advance_clock(delay):
+        assert client._post.await_count == 1
+        assert not client._auth and not client._token
+        clock[0] += delay
+
+    sleep = AsyncMock(side_effect=advance_clock)
+    monkeypatch.setattr("custom_components.nova_alarm.api.monotonic", lambda: clock[0])
+    monkeypatch.setattr("custom_components.nova_alarm.api.asyncio.sleep", sleep)
+
+    if confirmation == "0":
+        assert await client.async_snapshot() is client._snapshot.return_value
+        assert (client._auth, client._token) == ("a", "s")
+        client._snapshot.assert_awaited_once()
+    else:
+        if confirmation == "timeout":
+            with pytest.raises(CannotConnect, match="offline"):
+                await client.async_snapshot()
+        for _ in range(3):
+            with pytest.raises(InvalidAuth) as caught:
+                await client.async_snapshot()
+            assert caught.value.reason == "invalid_pin"
+        assert not client._auth and not client._token
+        client._snapshot.assert_not_awaited()
+
+    sleep.assert_awaited_once_with(5)
+    assert client._post.await_count == (3 if confirmation == "timeout" else 2)
+    for call in client._post.await_args_list:
+        assert call == client._post.await_args_list[0]
+        assert call.args[0] == "/avs/auth_ex"
+
+
+async def test_saved_account_auth_error_is_not_retried():
+    client = make_client(recover_pin_login=True)
+    client._discover = AsyncMock()
+    client._post = AsyncMock(side_effect=InvalidAuth("Authentication refused", reason="http_401"))
+    with pytest.raises(InvalidAuth, match="Authentication refused"):
+        await client.async_snapshot()
+    client._post.assert_awaited_once()

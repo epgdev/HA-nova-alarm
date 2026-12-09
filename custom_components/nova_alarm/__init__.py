@@ -21,6 +21,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         pin=entry.data[CONF_PIN],
         plant=Plant(entry.data[CONF_PLANT_ID], entry.data[CONF_PLANT_NAME]),
         keep_session=entry.options.get(CONF_KEEP_SESSION, False),
+        recover_pin_login=True,
     )
     coordinator = AvsCoordinator(hass, entry, client)
     try:
@@ -30,17 +31,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except BaseException:
         await client.async_close()
         raise
-    entry.async_on_unload(entry.add_update_listener(async_options_updated))
 
     async def shutdown(event) -> None:
         await client.async_close()
 
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown))
     return True
-
-
-async def async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
