@@ -464,3 +464,95 @@ async def test_reauth_reloads_once_with_or_without_changed_credentials(hass, pas
         assert entry.data[CONF_PASSWORD] == password
         assert entry.runtime_data is not initial_coordinator
         assert runtime_client.call_count == 2
+
+
+async def test_read_freshness_updates_even_with_equal_snapshots(hass):
+    from datetime import UTC, datetime, timedelta
+
+    client = AsyncMock()
+    client.async_snapshot.side_effect = [
+        snapshot(),
+        snapshot(),
+        CannotConnect("busy", reason="panel_busy"),
+        CannotConnect("offline", reason="timeout"),
+        snapshot(),
+    ]
+    first_read = datetime(2026, 12, 9, tzinfo=UTC)
+    with (
+        patch("custom_components.nova_alarm.AvsClient", return_value=client),
+        patch("custom_components.nova_alarm.async_get_clientsession", return_value=MagicMock()),
+        patch(
+            "homeassistant.helpers.update_coordinator.utcnow",
+            side_effect=[first_read + timedelta(minutes=i) for i in range(3)],
+        ),
+    ):
+        entry = make_entry({"automatic_updates": False})
+        await hass.config_entries.async_add(entry)
+        await hass.async_block_till_done()
+        entity_id = next(
+            state.entity_id
+            for state in hass.states.async_all("sensor")
+            if state.attributes.get("device_class") == "timestamp"
+        )
+        coordinator = entry.runtime_data
+        assert hass.states.get(entity_id).state == first_read.isoformat()
+
+        await coordinator.async_refresh()
+        last_good = (first_read + timedelta(minutes=1)).isoformat()
+        assert hass.states.get(entity_id).state == last_good
+
+        for reason in ("panel_busy", "timeout"):
+            await coordinator.async_refresh()
+            state = hass.states.get(entity_id)
+            assert state.state == last_good
+            assert state.attributes["last_read_error"] == reason
+            assert not coordinator.last_update_success
+
+        await coordinator.async_refresh()
+        state = hass.states.get(entity_id)
+        assert state.state == (first_read + timedelta(minutes=2)).isoformat()
+        assert "last_read_error" not in state.attributes
+        assert coordinator.last_update_success
+
+
+@pytest.mark.parametrize("capability", ["enableCBUAlarm", "enableCBUTamper", None])
+async def test_active_sector_alarm_follows_avs_polls(hass, capability):
+    from test_api import make_client, xml
+
+    client = make_client()
+    fields = f'<USER_CAPS {capability}="1"/>' if capability else ""
+    client._discover = AsyncMock()
+    flags = 0
+
+    async def post(endpoint, params, **kwargs):
+        if endpoint == "/avs/auth_ex":
+            return xml(f'<AVS><AUTH_EX auth="a"/><LOGIN status="0" session="s"/>{fields}</AVS>')
+        if endpoint == "/avs/get_sectors":
+            return xml(
+                f'<AVS><GET_SECTORS><ITEM id="1" type="{flags}" on="1"/></GET_SECTORS></AVS>'
+            )
+        if endpoint == "/avs/get_zones":
+            return xml('<AVS><GET_ZONES><ITEM id="1" flags="128"/></GET_ZONES></AVS>')
+        if endpoint == "/avs/get_desc":
+            return xml('<AVS><GET_DESC desc="Test"/></AVS>')
+        pytest.fail(f"Unexpected AVS operation: {endpoint}")
+
+    client._post = AsyncMock(side_effect=post)
+    coordinator = AvsCoordinator(hass, make_entry(), client)
+    await coordinator.async_refresh()
+    panel = AvsAlarm(coordinator, "1")
+    assert panel.alarm_state == AlarmControlPanelState.ARMED_AWAY
+
+    flags = 0x40
+    await coordinator.async_refresh()
+    expected = (
+        AlarmControlPanelState.TRIGGERED
+        if capability == "enableCBUAlarm"
+        else AlarmControlPanelState.ARMED_AWAY
+    )
+    assert panel.alarm_state == expected
+
+    flags = 0x80
+    await coordinator.async_refresh()
+    assert panel.alarm_state == AlarmControlPanelState.ARMED_AWAY
+    assert coordinator.data.zones["1"].bit(7)

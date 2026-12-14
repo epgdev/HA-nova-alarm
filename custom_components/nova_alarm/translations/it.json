@@ -109,6 +109,9 @@
     "sensor": {
       "avs_mode": {
         "name": "{sector} modalità AVS"
+      },
+      "last_successful_read": {
+        "name": "Ultima lettura riuscita"
       }
     },
     "binary_sensor": {
@@ -154,10 +157,10 @@
       "message": "La centrale ha rifiutato il comando o l’operazione non è consentita. Controlla zone, anomalie e permessi nell’app ufficiale."
     },
     "command_failed": {
-      "message": "Invio del comando non confermato. Controlla lo stato nell’app ufficiale prima di riprovare. Il comando non è stato ritentato automaticamente. Consulta i registri Nova Alarm per la causa diagnostica."
+      "message": "Impossibile eseguire il comando. Controlla la connessione o l’accesso alla centrale e consulta i registri Nova Alarm."
     },
     "command_unconfirmed": {
-      "message": "La centrale non ha confermato lo stato richiesto entro le riletture previste. Il comando può comunque essere stato eseguito o essere ancora in corso. Controlla lo stato nell’app ufficiale prima di riprovare."
+      "message": "L’esito del comando è incerto. Potrebbe essere stato eseguito o essere ancora in corso. Controlla lo stato nell’app ufficiale prima di riprovare."
     },
     "zone_not_editable": {
       "message": "La zona è attiva o il suo stato non è disponibile. Modifica le esclusioni a impianto disinserito."

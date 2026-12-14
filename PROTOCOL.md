@@ -67,8 +67,12 @@ dispositivi/abbonamento sono segnalati, senza tentativi di sostituzione.
   modalità, campi delle descrizioni, errori e rinnovo delle sessioni.
 - Da verificare sul campo: transizioni fisiche, altre modalità, descrizioni,
   scadenza effettiva della sessione, durata e limiti del polling continuo.
-- Non ricostruiti: stato sirena attiva e temporizzazioni. Il bit memoria allarme
-  non rappresenta da solo lo stato `triggered`.
+- L’app ufficiale interpreta il bit `0x40` di `GET_SECTORS/ITEM@type` come
+  allarme CBU. Nova Alarm lo usa quando `USER_CAPS@enableCBUAlarm=1` nella
+  risposta di login. Verificato con risposte simulate.
+- Restano da verificare la corrispondenza temporale con la sirena e le
+  temporizzazioni della centrale. Memoria allarme di zona e manomissione CBU
+  (bit `0x80`) sono segnali distinti.
 
 
 ## Comandi del settore (0.2.0)

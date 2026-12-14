@@ -6,9 +6,9 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError, HomeAssistantError
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import TimestampDataUpdateCoordinator, UpdateFailed
 
 from .api import (
     AccountError,
@@ -16,6 +16,7 @@ from .api import (
     AvsError,
     CannotConnect,
     CommandRejected,
+    CommandUnconfirmed,
     InvalidAuth,
     Snapshot,
 )
@@ -27,7 +28,7 @@ CONFIRMATION_DELAY = 2
 CONFIRMATION_TIMEOUT = 20
 
 
-class AvsCoordinator(DataUpdateCoordinator[Snapshot]):
+class AvsCoordinator(TimestampDataUpdateCoordinator[Snapshot]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: AvsClient) -> None:
         super().__init__(
             hass,
@@ -39,9 +40,9 @@ class AvsCoordinator(DataUpdateCoordinator[Snapshot]):
                 if entry.options.get(CONF_AUTOMATIC_UPDATES, True)
                 else None
             ),
-            always_update=False,
         )
         self.client = client
+        self.last_read_error: str | None = None
         self._command_lock = asyncio.Lock()
 
     async def async_set_sector_mode(self, sector_id: str, mode: int) -> None:
@@ -79,7 +80,12 @@ class AvsCoordinator(DataUpdateCoordinator[Snapshot]):
                 )
                 # Delivery can be uncertain. Reconcile with one read, never a replay.
                 await self.async_refresh()
-                key = "command_rejected" if isinstance(error, CommandRejected) else "command_failed"
+                if isinstance(error, CommandRejected):
+                    key = "command_rejected"
+                elif isinstance(error, CommandUnconfirmed):
+                    key = "command_unconfirmed"
+                else:
+                    key = "command_failed"
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key=key) from None
             try:
                 async with asyncio.timeout(CONFIRMATION_TIMEOUT):
@@ -92,11 +98,25 @@ class AvsCoordinator(DataUpdateCoordinator[Snapshot]):
                         if attempt + 1 < CONFIRMATION_ATTEMPTS:
                             await asyncio.sleep(CONFIRMATION_DELAY)
             except TimeoutError:
+                self.last_read_error = "confirmation_timeout"
                 self.async_set_update_error(UpdateFailed("AVS command confirmation timed out"))
             LOGGER.warning("AVS command state unconfirmed; write not retried")
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="command_unconfirmed"
             )
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        super()._async_refresh_finished()
+        previous_error = self.last_read_error
+        if self.last_update_success:
+            self.last_read_error = None
+        else:
+            cause = getattr(self.last_exception, "__cause__", None)
+            self.last_read_error = cause.reason if isinstance(cause, AvsError) else "unknown"
+            if previous_error is not None and previous_error != self.last_read_error:
+                # HA skips listener updates on consecutive failed reads.
+                self.async_update_listeners()
 
     async def _async_update_data(self) -> Snapshot:
         try:

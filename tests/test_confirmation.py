@@ -124,3 +124,32 @@ async def test_cancelled_queued_command_is_never_created_or_sent(hass):
     proceed.set()
     await first
     client.async_set_sector_mode.assert_awaited_once_with("1", 0)
+
+
+@pytest.mark.parametrize(
+    "error_type,translation_key",
+    [
+        ("rejected", "command_rejected"),
+        ("unconfirmed", "command_unconfirmed"),
+        ("preflight", "command_failed"),
+    ],
+)
+async def test_command_errors_report_distinct_outcomes(hass, error_type, translation_key):
+    from custom_components.nova_alarm.api import CannotConnect, CommandRejected, CommandUnconfirmed
+
+    errors = {
+        "rejected": CommandRejected("refused"),
+        "unconfirmed": CommandUnconfirmed("response missing"),
+        "preflight": CannotConnect("offline"),
+    }
+    client = AsyncMock()
+    client.async_set_sector_mode.side_effect = errors[error_type]
+    client.async_snapshot.return_value = snapshot()
+    coordinator = AvsCoordinator(hass, make_entry(), client)
+
+    with pytest.raises(HomeAssistantError) as caught:
+        await coordinator.async_set_sector_mode("1", 0)
+
+    assert caught.value.translation_key == translation_key
+    client.async_set_sector_mode.assert_awaited_once_with("1", 0)
+    client.async_snapshot.assert_awaited_once()

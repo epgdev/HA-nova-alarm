@@ -177,11 +177,26 @@ Account cloud distinti possono accedere allo stesso impianto; un account
 invitato non garantisce un utente distinto nella centrale se viene usato lo
 stesso PIN. Eventuali limiti della centrale e del servizio restano applicabili.
 
+## Allarme in corso
+
+Con un account per cui AVS abilita gli allarmi CBU, il pannello del settore
+passa a **Innescato** (`triggered`) alla prima lettura che segnala un allarme
+attivo. Quando il segnale si azzera, il pannello torna allo stato del settore.
+Il segnale descrive l’allarme della centrale. La durata fisica della sirena
+può essere diversa. La rilevazione dipende dalle letture AVS: un allarme
+che compare e si risolve fra due letture può sfuggire.
+
 ## Aggiornare l’integrazione
 
-Da HACS apri **Nova Alarm** e installa l’aggiornamento; se non compare, usa
-**⋮ → Riscarica** e seleziona la versione desiderata. Per l’installazione
-manuale sostituisci l’intera cartella `custom_components/nova_alarm`.
+- **HACS.** Apri **Nova Alarm** e installa l’aggiornamento. Se la nuova
+  versione manca, aggiorna le informazioni del repository dal menu **⋮**.
+  Da **⋮ → Riscarica** puoi verificare e selezionare la versione pubblicata.
+- **Marketplace.** Se la tua installazione è gestita dal Marketplace, apri
+  **Impostazioni → Marketplace** e controlla la versione nella scheda
+  **Nova Alarm**. Il riquadro **Aggiornamenti** in Impostazioni mostra le
+  versioni che il gestore ha già segnalato a Home Assistant.
+- **Installazione manuale.** Sostituisci l’intera cartella
+  `custom_components/nova_alarm`.
 
 Riavvia Home Assistant. Non occorre eliminare e ricreare l’integrazione:
 credenziali, ID dispositivo ed entità vengono conservati. Se l’icona non si
@@ -189,6 +204,11 @@ aggiorna, ricarica la pagina del browser o dell’app.
 
 ## Risoluzione dei problemi
 
+- **Stato non aggiornato.** Nel dispositivo Nova Alarm, il sensore
+  **Ultima lettura riuscita** conserva l’ora dell’ultima lettura AVS riuscita
+  per la sessione corrente di Home Assistant. Dopo una lettura fallita mostra
+  anche il codice `last_read_error` negli attributi, per esempio `panel_busy`
+  per la centrale occupata o `timeout` per una risposta scaduta.
 - **Impianto visibile ma configurazione non completata:** accedi prima
   dall’app ufficiale con lo stesso account, anche se invitato, accetta i
   termini richiesti e verifica l’accesso all’impianto con il PIN.

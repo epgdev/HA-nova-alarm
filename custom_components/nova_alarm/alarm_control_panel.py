@@ -103,6 +103,8 @@ class AvsAlarm(AvsEntity, AlarmControlPanelEntity):
         sector = self.coordinator.data.sectors.get(self.sector_id)
         if sector is None or sector.mode is None:
             return None
+        if sector.alarm_active:
+            return AlarmControlPanelState.TRIGGERED
         if sector.mode == 4:
             return AlarmControlPanelState.DISARMED
         if sector.mode not in AVS_MODES:
@@ -120,6 +122,7 @@ class AvsAlarm(AvsEntity, AlarmControlPanelEntity):
         return {
             "avs_mode": AVS_MODES.get(sector.mode) if sector else None,
             "avs_flags": sector.flags if sector else None,
+            "avs_alarm_active": sector.alarm_active if sector else None,
             "read_only": False,
         }
 

@@ -12,7 +12,7 @@ on:
         default: v0.5.0
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-release
@@ -22,7 +22,25 @@ env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  hacs:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: hacs/action@main
+        with:
+          category: integration
+          ignore: brands
+          comment: false
+
   release:
+    needs: hacs
+    if: ${{ !cancelled() && (needs.hacs.result == 'success' || needs.hacs.result == 'skipped') }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Validate version tag
@@ -92,3 +110,5 @@ jobs:
             gh release create "$RELEASE_TAG" --verify-tag --latest \
               --title "Nova Alarm ${RELEASE_TAG#v}" --generate-notes
           fi
+          latest_tag=$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')
+          [[ "$latest_tag" == "$RELEASE_TAG" ]]

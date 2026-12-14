@@ -12,6 +12,7 @@ from custom_components.nova_alarm.api import (
     AvsClient,
     CannotConnect,
     CommandRejected,
+    CommandUnconfirmed,
     InvalidAuth,
     Plant,
     ProtocolError,
@@ -230,8 +231,18 @@ async def test_command_checks_fresh_sector_permissions(sector):
     client._post.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", ["1", "2", "3", "-1", "bad", None])
-async def test_command_rejection_never_forces_or_retries(status):
+@pytest.mark.parametrize(
+    "status,error",
+    [
+        ("1", CommandRejected),
+        ("2", CommandRejected),
+        ("3", CommandRejected),
+        ("-1", CommandRejected),
+        ("bad", CommandUnconfirmed),
+        (None, CommandUnconfirmed),
+    ],
+)
+async def test_command_failure_never_forces_or_retries(status, error):
     client = make_client()
     client._snapshot_with_renewal = AsyncMock(
         return_value=parse_snapshot(
@@ -243,7 +254,7 @@ async def test_command_rejection_never_forces_or_retries(status):
     if status is not None:
         element.set("status", status)
     client._post = AsyncMock(return_value=element)
-    with pytest.raises(CommandRejected) as caught:
+    with pytest.raises(error) as caught:
         await client.async_set_sector_mode("1", 0)
     assert "secret" not in str(caught.value)
     client._post.assert_awaited_once()
@@ -370,9 +381,9 @@ async def test_zone_already_matches_does_not_write(excluded, flags):
     "result,error",
     [
         ('<AVS><SET_ZONES status="1"/></AVS>', CommandRejected),
-        ("<AVS><SET_ZONES/></AVS>", CommandRejected),
-        ("<AVS/>", ProtocolError),
-        (CannotConnect("timeout"), CannotConnect),
+        ("<AVS><SET_ZONES/></AVS>", CommandUnconfirmed),
+        ("<AVS/>", CommandUnconfirmed),
+        (CannotConnect("timeout"), CommandUnconfirmed),
         (SessionExpired("expired"), CannotConnect),
     ],
 )

@@ -65,6 +65,10 @@ class ProtocolError(CannotConnect):
     """The response does not match the reconstructed protocol."""
 
 
+class CommandUnconfirmed(CannotConnect):
+    """A write was attempted but AVS did not return a definitive result."""
+
+
 class CommandRejected(AvsError):
     """A command is not permitted or was refused by the central panel."""
 
@@ -81,6 +85,7 @@ class Sector:
     flags: int | None
     name: str = ""
     allowed_modes: tuple[int, ...] = ()
+    alarm_active: bool | None = None
 
     @property
     def mode(self) -> int | None:
@@ -186,7 +191,9 @@ def encode_form(params: dict[str, str]) -> bytes:
     return value.replace("+", "%20").replace("~", "%7E").encode("utf-8")
 
 
-def parse_snapshot(sector_xml: ET.Element, zone_xml: ET.Element) -> Snapshot:
+def parse_snapshot(
+    sector_xml: ET.Element, zone_xml: ET.Element, *, cbu_alarm_enabled: bool = False
+) -> Snapshot:
     sectors: dict[str, Sector] = {}
     zones: dict[str, Zone] = {}
     for item in elements(
@@ -195,14 +202,16 @@ def parse_snapshot(sector_xml: ET.Element, zone_xml: ET.Element) -> Snapshot:
         item_id = item.get("id", "")
         if not item_id or item_id in sectors:
             raise ProtocolError("Invalid or duplicate sector identifier")
+        flags = optional_int(item.get("type"))
         sectors[item_id] = Sector(
             item_id,
-            optional_int(item.get("type")),
+            flags,
             allowed_modes=tuple(
                 mode
                 for mode, field in enumerate(("on", "ho", "ar", "pe", "off"))
                 if item.get(field) == "1"
             ),
+            alarm_active=bool(flags & 0x40) if cbu_alarm_enabled and flags is not None else None,
         )
     for item in elements(
         required_element(zone_xml, "GET_ZONES", operation="/avs/get_zones"), "ITEM"
@@ -247,6 +256,7 @@ class AvsClient:
         self._auth = ""
         self._token = ""
         self._logout_pending = False
+        self._cbu_alarm_enabled = False
         self._lock = asyncio.Lock()
         self._names: dict[tuple[str, str], str] = {}
 
@@ -440,6 +450,10 @@ class AvsClient:
                 reason="missing_session_credentials",
                 operation="/avs/auth_ex",
             )
+        capabilities = elements(root, "USER_CAPS")
+        self._cbu_alarm_enabled = (
+            len(capabilities) == 1 and capabilities[0].get("enableCBUAlarm") == "1"
+        )
         self._auth, self._token = auth, token
 
     @staticmethod
@@ -504,7 +518,7 @@ class AvsClient:
         # No parallel requests to a central alarm session.
         sector_xml = await self._read("/avs/get_sectors")
         zone_xml = await self._read("/avs/get_zones")
-        snapshot = parse_snapshot(sector_xml, zone_xml)
+        snapshot = parse_snapshot(sector_xml, zone_xml, cbu_alarm_enabled=self._cbu_alarm_enabled)
         sectors = {}
         for item_id, sector in snapshot.sectors.items():
             sectors[item_id] = replace(sector, name=await self._description(item_id, "4"))
@@ -561,22 +575,11 @@ class AvsClient:
             sector = snapshot.sectors.get(sector_id)
             if sector is None or mode not in sector.allowed_modes:
                 raise CommandRejected("This mode is not permitted for the sector")
-            try:
-                root = await self._read(
-                    "/avs/set_sectors",
-                    {"sectors": f"{sector_id},{mode}", "check": "1", "checkzone": "1"},
-                )
-            except SessionExpired:
-                self._auth = self._token = ""
-                raise CannotConnect(
-                    "Command session expired; refresh before trying again",
-                    reason="command_session_expired",
-                    operation="/avs/set_sectors",
-                ) from None
-            result = required_element(root, "SET_SECTORS", operation="/avs/set_sectors")
-            if result.get("status") != "0":
-                # Never expose errstr, bypass checks or retry with checkzone=0.
-                raise CommandRejected("Panel refused the command; check zones in the official app")
+            await self._write(
+                "/avs/set_sectors",
+                {"sectors": f"{sector_id},{mode}", "check": "1", "checkzone": "1"},
+                "SET_SECTORS",
+            )
 
     async def async_set_zone_excluded(self, zone_id: str, excluded: bool) -> None:
         """Exclude/include a single inactive zone, as in the Android zone detail page."""
@@ -593,17 +596,34 @@ class AvsClient:
                 raise CommandRejected("An active zone cannot be excluded or included")
             if zone.bit(2) == excluded:
                 return
-            try:
-                root = await self._read("/avs/set_zones", {"zones": f"{zone_id},{int(excluded)}"})
-            except SessionExpired:
-                self._auth = self._token = ""
-                raise CannotConnect(
-                    "Command session expired; refresh before trying again",
-                    reason="command_session_expired",
-                    operation="/avs/set_zones",
+            await self._write(
+                "/avs/set_zones", {"zones": f"{zone_id},{int(excluded)}"}, "SET_ZONES"
+            )
+
+    async def _write(self, endpoint: str, params: dict[str, str], response_tag: str) -> None:
+        try:
+            root = await self._read(endpoint, params)
+            status = required_element(root, response_tag, operation=endpoint).get("status")
+            if status is None or not re.fullmatch(r"-?[0-9]+", status):
+                raise ProtocolError("Invalid AVS command status", reason="invalid_command_status")
+        except SessionExpired:
+            self._auth = self._token = ""
+            raise CannotConnect(
+                "Command session expired; refresh before trying again",
+                reason="command_session_expired",
+                operation=endpoint,
+            ) from None
+        except CannotConnect as error:
+            if error.reason in {"BAD-ARGUMENT", "http_429"}:
+                raise CommandRejected(
+                    "AVS refused the command", reason=error.reason, operation=endpoint
                 ) from None
-            if required_element(root, "SET_ZONES", operation="/avs/set_zones").get("status") != "0":
-                raise CommandRejected("Panel refused the zone command")
+            raise CommandUnconfirmed(
+                "AVS command result is unknown", reason=error.reason, operation=endpoint
+            ) from None
+        if status != "0":
+            # Never expose errstr or retry with relaxed checks.
+            raise CommandRejected("Panel refused the command", operation=endpoint)
 
     async def async_close(self) -> None:
         async with self._lock:

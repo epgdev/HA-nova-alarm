@@ -1,4 +1,6 @@
-"""Raw AVS mode, so installation-specific HA mappings remain inspectable."""
+"""AVS operating modes and read freshness."""
+
+from datetime import datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -15,6 +17,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: AvsCoordinator = entry.runtime_data
+    async_add_entities([AvsLastSuccessfulRead(coordinator)])
     known: set[str] = set()
 
     @callback
@@ -47,3 +50,26 @@ class AvsMode(AvsEntity, SensorEntity):
     def native_value(self) -> str | None:
         sector = self.coordinator.data.sectors.get(self.sector_id)
         return AVS_MODES.get(sector.mode) if sector else None
+
+
+class AvsLastSuccessfulRead(AvsEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "last_successful_read"
+
+    def __init__(self, coordinator: AvsCoordinator) -> None:
+        super().__init__(coordinator, "last_successful_read")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.last_update_success_time
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str] | None:
+        if self.coordinator.last_read_error is not None:
+            return {"last_read_error": self.coordinator.last_read_error}
+        return None

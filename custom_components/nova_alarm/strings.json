@@ -109,6 +109,9 @@
     "sensor": {
       "avs_mode": {
         "name": "{sector} AVS mode"
+      },
+      "last_successful_read": {
+        "name": "Last successful read"
       }
     },
     "binary_sensor": {
@@ -154,10 +157,10 @@
       "message": "The panel refused the command or the operation is not permitted. Check zones, faults and permissions in the official app."
     },
     "command_failed": {
-      "message": "Command delivery is unconfirmed. Check the state in the official app before retrying. The command was not automatically retried. Check the Nova Alarm logs for the diagnostic cause."
+      "message": "Could not execute the command. Check the panel connection or access and see the Nova Alarm logs."
     },
     "command_unconfirmed": {
-      "message": "The panel did not confirm the requested state within the confirmation checks. The command may still have executed or be in progress. Check the official app before retrying."
+      "message": "The command outcome is uncertain. It may have executed or still be in progress. Check the state in the official app before trying again."
     },
     "zone_not_editable": {
       "message": "The zone is active or its state is unavailable. Change exclusions while the system is disarmed."
